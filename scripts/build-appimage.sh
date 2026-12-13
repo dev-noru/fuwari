@@ -67,6 +67,17 @@ if [ "$BUNDLE_LAYERSHELL" = true ]; then
   [ -d /usr/lib/qt6/qml/org/kde/layershell ] \
     || { echo "ERROR: /usr/lib/qt6/qml/org/kde/layershell missing (pacman: layer-shell-qt)"; exit 1; }
   echo "Bundling KDE LayerShell..."
+  # LayerShell is copied from THIS machine, so it is built against the host Qt.
+  # Qt refuses plugins built against a newer Qt than the one loading them, so
+  # a host Qt newer than the bundled PySide6 gives an AppImage where layer-shell
+  # silently falls back to ordinary windows.
+  BUNDLED_QT="$("$PYBIN" -c 'from PySide6.QtCore import qVersion; print(qVersion())')"
+  HOST_QT="$(readlink -f /usr/lib/libQt6Core.so.6 | sed 's/.*\.so\.//')"
+  if [ "$(printf '%s\n%s\n' "$HOST_QT" "$BUNDLED_QT" | sort -V | tail -1)" != "$BUNDLED_QT" ]; then
+    echo "ERROR: host Qt $HOST_QT is newer than the bundled PySide6 Qt $BUNDLED_QT."
+    echo "       Build on a machine whose qt6-base is not newer than PySide6, or wait for a matching PySide6 release."
+    exit 1
+  fi
   KDE_QML="$("$PYBIN" -c 'import PySide6,os;print(os.path.join(os.path.dirname(PySide6.__file__),"Qt","qml","org","kde"))')"
   QT_LIB="$("$PYBIN" -c 'import PySide6,os;print(os.path.join(os.path.dirname(PySide6.__file__),"Qt","lib"))')"
   QT_PLUGINS="$("$PYBIN" -c 'import PySide6,os;print(os.path.join(os.path.dirname(PySide6.__file__),"Qt","plugins"))')"
@@ -96,17 +107,23 @@ if [ "$BUNDLE_LAYERSHELL" = true ]; then
 fi
 
 # ── 6b. drop libraries that must come from the host ──────────────────
-# AppRun puts the bundle's usr/lib first on LD_LIBRARY_PATH while also pointing
-# QT_PLUGIN_PATH at the host's Qt plugins, so the user's theme still applies.
-# That mix breaks whenever the bundle ships an OLDER copy of a library a host
-# plugin needs. The manylinux2014 base carries CentOS 7-era liblzma, so loading
-# the host's libqt6ct.so fails with "version `XZ_5.4' not found" and Qt silently
-# falls back to its default light palette -- no error, just the wrong theme.
+# Some bundled plugins (e.g. libqgtk3.so) load host libraries at runtime, and
+# AppRun puts the bundle's usr/lib first on LD_LIBRARY_PATH. That breaks whenever
+# the bundle ships an OLDER copy of a library the host side needs: the
+# manylinux2014 base carries CentOS 7-era liblzma, which fails host libraries
+# with "version `XZ_5.4' not found".
+#
+# The OpenGL libraries are glvnd: the layer that hands GL calls to the user's
+# GPU driver. They must match that driver, so they always come from the host.
+# Step 6's ldd loop drags them in through the host Qt; a bundled copy crashed
+# Qt Quick at startup (null glGetString in QEGLPlatformContext::updateFormatFromGL)
+# after an NVIDIA driver update.
 #
 # These are on the standard AppImage excludelist for exactly this reason: they
 # exist on every target system and must never be shadowed by the bundle.
 echo "Removing host-provided libraries from the bundle..."
-for pat in 'liblzma.so*' 'libbz2.so*' 'libselinux.so*'; do
+for pat in 'liblzma.so*' 'libbz2.so*' 'libselinux.so*' \
+           'libGL.so*' 'libEGL.so*' 'libGLX.so*' 'libGLdispatch.so*' 'libOpenGL.so*' 'libGLESv2.so*'; do
   find "$APPDIR" -name "$pat" -print -delete 2>/dev/null || true
 done
 
@@ -129,23 +146,32 @@ if [ -n "${WAYLAND_DISPLAY:-}" ]; then
 else
   export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-xcb}"
 fi
-# theme: inherit the user's Qt theme; only pick a fallback if none is set
-export QT_PLUGIN_PATH="/usr/lib/qt6/plugins:${QT_PLUGIN_PATH:-}"
+# theme: follow the user's desktop, using only theme code that ships inside
+# the bundle. Host Qt plugins are never loaded: a plugin built for a different
+# Qt version than the bundled one is either refused (wrong palette) or loaded
+# and crashes the app.
+#   kde              -> Qt's built-in KDE theme; reads the Plasma colour scheme
+#                       straight from ~/.config/kdeglobals (needs KDE_SESSION_VERSION)
+#   gtk3             -> bundled libqgtk3.so
+#   xdgdesktopportal -> bundled portal theme (light/dark + accent colour)
+case "${QT_QPA_PLATFORMTHEME:-}" in
+  ""|kde|gnome|gtk3|xdgdesktopportal|generic) ;;
+  *)
+    echo "fuwari: QT_QPA_PLATFORMTHEME=$QT_QPA_PLATFORMTHEME needs a host Qt plugin the AppImage can't load safely; picking a bundled theme instead." >&2
+    unset QT_QPA_PLATFORMTHEME
+    ;;
+esac
 if [ -z "${QT_QPA_PLATFORMTHEME:-}" ]; then
-  if   [ -f "$HOME/.config/qt6ct/qt6ct.conf" ] && [ -f /usr/lib/qt6/plugins/platformthemes/libqt6ct.so ]; then
-    export QT_QPA_PLATFORMTHEME=qt6ct
-  elif [ -f /usr/lib/qt6/plugins/platformthemes/KDEPlasmaPlatformTheme6.so ]; then
+  if [ -n "${KDE_SESSION_VERSION:-}" ]; then
     export QT_QPA_PLATFORMTHEME=kde
-  elif [ -f /usr/lib/qt6/plugins/platformthemes/libqgtk3.so ]; then
-    export QT_QPA_PLATFORMTHEME=gtk3
+  else
+    case ":${XDG_CURRENT_DESKTOP:-}:" in
+      *:GNOME:*|*:Unity:*|*:XFCE:*|*:Cinnamon:*|*:X-Cinnamon:*|*:MATE:*|*:Budgie:*|*:Pantheon:*)
+        export QT_QPA_PLATFORMTHEME=gtk3 ;;
+      *)
+        export QT_QPA_PLATFORMTHEME=xdgdesktopportal ;;
+    esac
   fi
-fi
-# The palette comes from the platform theme. With none, Qt uses its built-in
-# light default regardless of what the desktop is set to, which is why an
-# AppImage can look light while a source run looks dark.
-if [ -z "${QT_QPA_PLATFORMTHEME:-}" ]; then
-  echo "fuwari: no Qt platform theme found; using Qt's default (light) palette." >&2
-  echo "        Set QT_QPA_PLATFORMTHEME=qt6ct (or kde, gtk3) to match your desktop." >&2
 fi
 # Qt Quick Controls styles such as Breeze live in the host's QML path, which the
 # bundled Qt does not search -- so a style the source run picks up is missing
