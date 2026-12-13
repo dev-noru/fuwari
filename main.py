@@ -35,6 +35,11 @@ from PySide6.QtQml import QQmlApplicationEngine
 
 app = QGuiApplication(sys.argv)
 app.setDesktopFileName("fuwari")
+# AppImage only: apply the user's qt6ct colours, which the bundled Qt cannot
+# load through the qt6ct plugin. Must run before the QML engine creates windows.
+import qt6ct_palette
+qt6ct_palette.apply(app)
+
 
 # Qt swallows exceptions raised inside a slot, so a KeyboardInterrupt landing in
 # a QTimer callback prints a traceback and the loop carries on. Restoring the C

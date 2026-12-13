@@ -154,8 +154,15 @@ fi
 #                       straight from ~/.config/kdeglobals (needs KDE_SESSION_VERSION)
 #   gtk3             -> bundled libqgtk3.so
 #   xdgdesktopportal -> bundled portal theme (light/dark + accent colour)
+#   qt6ct            -> the plugin is host-only, so FUWARI_QT6CT_PALETTE=1 tells
+#                       qt6ct_palette.py to read the qt6ct colour scheme itself
+QT6CT_CONF="${XDG_CONFIG_HOME:-$HOME/.config}/qt6ct/qt6ct.conf"
 case "${QT_QPA_PLATFORMTHEME:-}" in
   ""|kde|gnome|gtk3|xdgdesktopportal|generic) ;;
+  qt6ct)
+    export FUWARI_QT6CT_PALETTE=1
+    unset QT_QPA_PLATFORMTHEME
+    ;;
   *)
     echo "fuwari: QT_QPA_PLATFORMTHEME=$QT_QPA_PLATFORMTHEME needs a host Qt plugin the AppImage can't load safely; picking a bundled theme instead." >&2
     unset QT_QPA_PLATFORMTHEME
@@ -165,6 +172,10 @@ if [ -z "${QT_QPA_PLATFORMTHEME:-}" ]; then
   if [ -n "${KDE_SESSION_VERSION:-}" ]; then
     export QT_QPA_PLATFORMTHEME=kde
   else
+    # Outside Plasma, a qt6ct config means the user themes Qt with qt6ct even
+    # when QT_QPA_PLATFORMTHEME isn't exported (the old AppRun picked qt6ct
+    # this way too).
+    [ -f "$QT6CT_CONF" ] && export FUWARI_QT6CT_PALETTE=1
     case ":${XDG_CURRENT_DESKTOP:-}:" in
       *:GNOME:*|*:Unity:*|*:XFCE:*|*:Cinnamon:*|*:X-Cinnamon:*|*:MATE:*|*:Budgie:*|*:Pantheon:*)
         export QT_QPA_PLATFORMTHEME=gtk3 ;;
@@ -183,6 +194,7 @@ if [ -n "${FUWARI_HOST_QML:-}" ] && [ -d /usr/lib/qt6/qml ]; then
 fi
 if [ -n "${FUWARI_DEBUG_THEME:-}" ]; then
   echo "fuwari: platformtheme=${QT_QPA_PLATFORMTHEME:-<none>}" >&2
+  echo "fuwari: qt6ct palette=${FUWARI_QT6CT_PALETTE:-off}" >&2
   echo "fuwari: controls style=${QT_QUICK_CONTROLS_STYLE:-<default>}" >&2
   echo "fuwari: qml path=${QML2_IMPORT_PATH:-<bundled only>}" >&2
 fi
