@@ -355,6 +355,17 @@ pub extern "C" fn fuwari_unfreeze(ptr: *mut FuwariHandle) {
     }
 }
 
+/// Keep the frozen screen up when it is clicked, for as long as `on` is set.
+/// For when another window is open on top of it. Freezing again lets go.
+#[unsafe(no_mangle)]
+pub extern "C" fn fuwari_hold_freeze(ptr: *mut FuwariHandle, on: i32) {
+    if ptr.is_null() { return; }
+    unsafe {
+        let handle = &*ptr;
+        handle.cmd_tx.send(Command::HoldFreeze(on != 0)).ok();
+    }
+}
+
 /// 1 if the user has clicked the frozen screen away since the last call, else
 /// 0. Not reported for `fuwari_unfreeze`, which the caller already knows about.
 #[unsafe(no_mangle)]

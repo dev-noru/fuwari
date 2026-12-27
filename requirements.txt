@@ -5,3 +5,4 @@ Pillow
 numpy
 fugashi
 jeepney
+evdev-binary

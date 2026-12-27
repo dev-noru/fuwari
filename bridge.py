@@ -176,6 +176,9 @@ class Bridge(QObject):
     # Bounding box of all recognised text, in compositor logical pixels, so a
     # popup can be placed clear of every line rather than just the hovered word.
     ocrBoundsChanged = Signal(int, int, int, int)
+    # The controller's touchpad was clicked. Emitted on the touchpad's thread.
+    padClicked = Signal()
+    screenFrozenChanged = Signal()
     # A message for the user about OCR, e.g. that the wrong screen was shared.
     ocrMessage = Signal(str)
     # UniDic download: installed state, progress in MB, and the outcome.
@@ -223,6 +226,16 @@ class Bridge(QObject):
         self._ocr_scale = (1.0, 1.0)
         self._ocr_origin = (0, 0)
         self._highlight_rgb = (255, 190, 60)
+        # Frozen screen, see "frozen screen" below.
+        self._touchpad = None
+        self._window_open = False
+        self._frozen = False
+        self._frozen_frame = None
+        self._frozen_at = 0.0
+        # Counts freezes, so OCR that finishes after its frozen screen was
+        # closed can tell that nobody is waiting for it any more.
+        self._freeze_id = 0
+        self.padClicked.connect(self.freeze_screen)
         self._ocr_hover_timer = QTimer(self)
         self._ocr_hover_timer.setInterval(16)
         self._ocr_hover_timer.timeout.connect(self._poll_ocr_hover)
@@ -620,8 +633,8 @@ class Bridge(QObject):
                 ensure_pipeline_loaded()
                 self._set_ocr_loading(False)
             self._ocr = OCRThread(
-                self.process_clipboard, layershell,
-                on_geometry=self._on_ocr_geometry,
+                self._on_live_text, layershell,
+                on_geometry=self._on_live_geometry,
                 portal=portal,
                 on_stale=self._on_ocr_stale,
                 # Read here, at OCR start, from bridge's own settings: that is
@@ -956,6 +969,8 @@ class Bridge(QObject):
 
         Called on the OCR thread, like _on_ocr_geometry.
         """
+        if self._frozen:
+            return
         ls = self._ls()
         ls.clear_highlight()
         self._set_ocr_highlighting(False)
@@ -975,6 +990,10 @@ class Bridge(QObject):
                 self._pending_overlay = False
                 self.set_overlay_active(True)
             return
+        if self._frozen and self._layershell.poll_unfrozen():
+            print(f"freeze: closed by a click after "
+                  f"{time.monotonic() - self._frozen_at:.1f}s")
+            self._end_freeze()
         if self._hover_suspended:
             return
         if not self._overlay_active or self._layershell is None:
@@ -1065,12 +1084,159 @@ class Bridge(QObject):
             # A scan may have landed before the overlay came up.
             self.ocrBoundsChanged.emit(*self._ocr_bounds)
         else:
+            self.unfreeze_screen()
             ls.clear_highlight()
             self._set_ocr_highlighting(False)
             ls.set_regions([])
             ls.hide()
             self.ocrHoverEnded.emit()
+        self._update_touchpad()
         self.overlayActiveChanged.emit()
+
+    # --- frozen screen -------------------------------------------------------
+    #
+    # For games that lock the mouse. Clicking the controller's touchpad puts a
+    # still picture of the screen over the game, which takes the mouse away
+    # from it, and OCR reads that picture once. Everything after that is the
+    # ordinary overlay: same boxes, same hover, same popup.
+
+    def _on_live_text(self, text):
+        # A scan can be halfway through when the screen freezes. What it found
+        # belongs to an earlier frame than the one being shown.
+        if not self._frozen:
+            self.process_clipboard(text)
+
+    def _on_live_geometry(self, *args):
+        if not self._frozen:
+            self._on_ocr_geometry(*args)
+
+    def _get_screen_frozen(self):
+        return self._frozen
+
+    screenFrozen = Property(bool, _get_screen_frozen,
+                            notify=screenFrozenChanged)
+
+    @Slot()
+    def freeze_screen(self):
+        ocr = self._ocr
+        if (self._frozen or self._window_open or not self._overlay_active
+                or ocr is None or not ocr._running):
+            return
+        ls = self._ls()
+        _, _, sw, sh, valid = ls.screen_geometry()
+        if not valid:
+            return
+        # The picture first: once Fuwari has the focus, the game may react to
+        # losing it, by pausing for example.
+        try:
+            frame = self._grab_screen()
+        except Exception as e:
+            print(f"freeze: {e}")
+            frame = None
+        if frame is None:
+            self.ocrMessage.emit("Could not capture the screen to freeze it.")
+            return
+        ocr.set_paused(True)
+        self._frozen = True
+        self._frozen_frame = frame
+        self._frozen_at = time.monotonic()
+        # Brightness tells an empty capture from a real one in a bug report.
+        print(f"freeze: showing {frame.shape[1]}x{frame.shape[0]}, "
+              f"brightness {frame[::16, ::16].mean():.0f}")
+        self._freeze_id += 1
+        this_freeze = self._freeze_id
+        self._forget_ocr_text()
+        if not ls.freeze(frame):
+            self._end_freeze()
+            return
+        self.screenFrozenChanged.emit()
+        # Not right away: until the picture is up, the game still has the
+        # mouse and would turn its camera.
+        QTimer.singleShot(100, self._update_touchpad)
+
+        def read():
+            try:
+                t0 = time.perf_counter()
+                found = ocr.read_frame(frame, (sw, sh))
+                print(f"freeze: read in {(time.perf_counter() - t0) * 1000:.0f}ms")
+            except Exception as e:
+                print(f"freeze: OCR failed: {e}")
+                return
+            if found is None or self._freeze_id != this_freeze:
+                return
+            text, blocks, origin, size, image = found
+            if not text:
+                print("freeze: no text found")
+                return
+            self.process_clipboard(text)
+            self._on_ocr_geometry(blocks, origin, size, image)
+
+        threading.Thread(target=read, daemon=True).start()
+
+    @Slot()
+    def unfreeze_screen(self):
+        if self._frozen:
+            print("freeze: closed by Fuwari")
+            self._ls().unfreeze()
+            self._end_freeze()
+
+    def _end_freeze(self):
+        """The frozen picture is gone; go back to reading the live screen."""
+        self._frozen = False
+        self._frozen_frame = None
+        self._freeze_id += 1
+        self._update_touchpad()
+        self._set_ocr_highlighting(False)
+        self._forget_ocr_text()
+        self.ocrHoverEnded.emit()
+        if self._ocr is not None:
+            self._ocr.resume_fresh()
+        self.screenFrozenChanged.emit()
+
+    def _forget_ocr_text(self):
+        # The crate drops its own copy of the boxes when freezing or
+        # unfreezing, so there is nothing to tell it here.
+        self._ocr_regions = []
+        self._ocr_tokens = {}
+        self._reset_hover()
+
+    @Slot(bool)
+    def set_window_open(self, is_open):
+        """A window of Fuwari's that needs the mouse has opened or closed.
+
+        The touchpad has to work as a mouse for as long as it is there, and a
+        click beside it must not close the frozen screen, or the game would
+        take the mouse back with the window still open.
+        """
+        self._window_open = bool(is_open)
+        if self._frozen:
+            self._ls().hold_freeze(self._window_open)
+        self._update_touchpad()
+
+    def _update_touchpad(self):
+        """Bring the touchpad takeover in line with what is going on."""
+        wanted = (self._overlay_active
+                  and settings.get('touchpad_freeze', False) is True)
+        if wanted and self._touchpad is None:
+            from ocr.touchpad import TouchpadGrabber, status
+            state = status()
+            print(f"touchpad: {state}")
+            if state == 'no_library':
+                self.ocrMessage.emit("The evdev package is needed to use the touchpad.")
+                return
+            self._touchpad = TouchpadGrabber(self.padClicked.emit,
+                                             self.ocrMessage.emit)
+            self._touchpad.start()
+        elif not wanted and self._touchpad is not None:
+            self._touchpad.stop()
+            self._touchpad = None
+        if self._touchpad is not None:
+            self._touchpad.set_passing(self._frozen or self._window_open)
+
+    @Slot(result=str)
+    def touchpad_status(self):
+        from ocr.touchpad import status
+        return status()
 
     @Slot()
     def toggle_overlay(self):
@@ -1392,6 +1558,8 @@ class Bridge(QObject):
 
     def _grab_screen(self):
         """The whole output as an RGB array, by whichever route OCR uses here."""
+        if self._frozen_frame is not None:
+            return self._frozen_frame
         if not self.isWayland:
             from PIL import ImageGrab
             return np.asarray(ImageGrab.grab().convert('RGB'))

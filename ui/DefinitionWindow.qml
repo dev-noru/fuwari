@@ -39,15 +39,15 @@ Window {
             // A new array of new objects: handing back the same array leaves
             // the card window's field rows showing their old values.
             var updated = []
-            var old = cardPreviewWindow.fields
+            var old = mainWindow.cardPreviewWindow.fields
             for (var i = 0; i < old.length; i++) {
                 var f = Object.assign({}, old[i])
                 if (f.type === "image")
                     f.value = path
                 updated.push(f)
             }
-            cardPreviewWindow.fields = updated
-            cardPreviewWindow.visible = true
+            mainWindow.cardPreviewWindow.fields = updated
+            mainWindow.cardPreviewWindow.visible = true
         }
     }
 
@@ -178,13 +178,13 @@ Window {
                             }
                             // Closed first so a card left open from before
                             // reloads its waveform for this new clip.
-                            cardPreviewWindow.visible = false
-                            cardPreviewWindow.deck = s.deck
-                            cardPreviewWindow.noteType = s.note_type
-                            cardPreviewWindow.word = wordText2.text
-                            cardPreviewWindow.reading = readingText.text
-                            cardPreviewWindow.hasClip = hasClip
-                            cardPreviewWindow.fields = typedFields
+                            mainWindow.cardPreviewWindow.visible = false
+                            mainWindow.cardPreviewWindow.deck = s.deck
+                            mainWindow.cardPreviewWindow.noteType = s.note_type
+                            mainWindow.cardPreviewWindow.word = wordText2.text
+                            mainWindow.cardPreviewWindow.reading = readingText.text
+                            mainWindow.cardPreviewWindow.hasClip = hasClip
+                            mainWindow.cardPreviewWindow.fields = typedFields
 
                             if (fieldMap["Images"]) {
                                 // Take Fuwari off the screen first, or the
@@ -196,7 +196,7 @@ Window {
                                 overlayHint.contentItem.opacity = 0
                                 screenshotTimer.start()
                             } else {
-                                cardPreviewWindow.visible = true
+                                mainWindow.cardPreviewWindow.visible = true
                             }
                         }
                     }

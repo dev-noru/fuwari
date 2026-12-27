@@ -376,6 +376,8 @@ class OCRThread:
         self._stale_hits = 0
         # When the popup mask last changed, for MASK_SETTLE.
         self._mask_changed_at = 0.0
+        # A frozen screen is read on another thread than the loop's.
+        self._recognise_lock = threading.Lock()
         self._thread = None
         self._region = None
         self._mask = None
@@ -424,6 +426,49 @@ class OCRThread:
 
     def set_paused(self, paused):
         self._paused = bool(paused)
+
+    def resume_fresh(self):
+        """Unpause, and treat the next frame as if it were the first.
+
+        The overlay's boxes were cleared while paused. Text that is still the
+        same would otherwise count as already sent, and get no boxes.
+        """
+        self._last_sig = None
+        self._last_fired = ""
+        self._last_raw = []
+        self._held_back = False
+        self._tracker.reset()
+        self._paused = False
+
+    def _recognise(self, img):
+        with self._recognise_lock:
+            return self._pipeline.process(img, self._min_char_conf)
+
+    def read_frame(self, frame, logical):
+        """Read the OCR region out of one still picture of the whole screen.
+
+        `frame` is the whole output in physical pixels and `logical` its size
+        in compositor pixels. Returns (text, blocks, origin, size, image), the
+        last four being what on_geometry takes, or None without a region.
+
+        The stability filter is skipped: it works by comparing several scans,
+        and a still picture only has the one.
+        """
+        if not self._region:
+            return None
+        xy, wh = self._region.split()
+        x, y = map(int, xy.split(','))
+        w, h = map(int, wh.split('x'))
+        sx = frame.shape[1] / logical[0]
+        sy = frame.shape[0] / logical[1]
+        img = frame[max(0, int(y * sy)):int((y + h) * sy),
+                    max(0, int(x * sx)):int((x + w) * sx)].copy()
+        if img.size == 0:
+            return None
+        ordered = self._order_regions(self._recognise(img))
+        grouped = self._group_lines(ordered) if self._join_lines else ordered
+        blocks = self._blocks(grouped)
+        return self._joined(blocks), blocks, (x, y), (w, h), img
 
     def set_highlighting(self, on, rect=None):
         # Rect first: the loop reads it as soon as the flag is set.
@@ -510,7 +555,7 @@ class OCRThread:
             pad = 4
             img[max(0, y - pad):y + h + pad, max(0, x - pad):x + w + pad] = 0
         regions = self._tracker.known(
-            self._pipeline.process(img, self._min_char_conf))
+            self._recognise(img))
         _trim_heap()
         text = self._to_sentence(regions)
         if not text:
@@ -782,7 +827,7 @@ class OCRThread:
 
                 self._recognitions += 1
                 t0 = time.perf_counter()
-                regions = self._pipeline.process(img, self._min_char_conf)
+                regions = self._recognise(img)
                 _trim_heap()
                 print(f"OCR pass #{self._recognitions} "
                       f"({(time.perf_counter() - t0) * 1000:.0f}ms) "

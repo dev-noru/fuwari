@@ -8,6 +8,7 @@ Item {
     property bool showAdvanced: false
     property bool joinLines: true
     property bool portalReset: false
+    property string padStatus: ""
     property bool saved: false
 
     // Scan speed and sensitivity used to be saved as preset names. Kept so
@@ -31,6 +32,8 @@ Item {
         confSetting.sync()
         joinLines = s.ocr_join_lines !== false
         joinCheck.checked = joinLines
+        padCheck.checked = s.touchpad_freeze === true
+        padStatus = bridge.touchpad_status()
         showAdvanced = s.ocr_show_advanced === true
         portalReset = false
         saved = false
@@ -262,6 +265,49 @@ Item {
                 font.pixelSize: 11
             }
 
+            CheckBox {
+                id: padCheck
+                text: "Click the controller touchpad to freeze the screen"
+                contentItem: Text {
+                    text: padCheck.text
+                    color: palette.windowText
+                    leftPadding: padCheck.indicator.width + 6
+                    verticalAlignment: Text.AlignVCenter
+                }
+            }
+            Text {
+                text: "For games that lock the mouse. While the overlay is on, the " +
+                      "touchpad stops moving the mouse, and clicking it freezes the " +
+                      "screen so you can look words up. Click an empty spot to go " +
+                      "back. PlayStation controllers only."
+                color: Qt.rgba(palette.windowText.r, palette.windowText.g, palette.windowText.b, 0.6)
+                wrapMode: Text.WordWrap
+                width: parent.width
+                font.pixelSize: 11
+            }
+            Text {
+                visible: padCheck.checked && root.padStatus !== ""
+                text: ({
+                    ready: "Touchpad found and ready.",
+                    no_touchpad: "No PlayStation touchpad found. Is the controller connected?",
+                    no_permission: "Touchpad found, but Fuwari is not allowed to use it yet. " +
+                                   "Install the udev rule; the README says how.",
+                    no_library: "The evdev Python package is missing."
+                })[root.padStatus] || ""
+                color: root.padStatus === "ready" ? palette.windowText : "orange"
+                wrapMode: Text.WordWrap
+                width: parent.width
+                font.pixelSize: 11
+            }
+            // The controller may be connected while this page is open.
+            Timer {
+                interval: 2000
+                repeat: true
+                running: root.visible && padCheck.checked
+                triggeredOnStart: true
+                onTriggered: root.padStatus = bridge.touchpad_status()
+            }
+
             Rectangle {
                 visible: bridge !== null && bridge.usesPortal
                 width: parent.width
@@ -329,6 +375,7 @@ Item {
                     s.ocr_char_confidence = confSetting.value
                     s.ocr_join_lines = root.joinLines
                     s.ocr_show_advanced = root.showAdvanced
+                    s.touchpad_freeze = padCheck.checked
                     // The numbers above now say everything the old preset
                     // names did.
                     delete s.ocr_scan_speed

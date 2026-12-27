@@ -1,5 +1,6 @@
 import ctypes
 import os
+import threading
 import time
 import numpy as np
 
@@ -107,6 +108,7 @@ _freeze = _bind("fuwari_freeze", None, [
     ctypes.c_size_t,                    # byte count
 ])
 _unfreeze = _bind("fuwari_unfreeze", None, [ctypes.c_uint64])
+_hold_freeze = _bind("fuwari_hold_freeze", None, [ctypes.c_uint64, ctypes.c_int32])
 _poll_unfrozen = _bind("fuwari_poll_unfrozen", ctypes.c_int32, [ctypes.c_uint64])
 
 lib.fuwari_screen_size.restype = None
@@ -143,6 +145,10 @@ lib.fuwari_capture.argtypes = [
 class LayerShell:
     def __init__(self) -> None:
         self.handle = ctypes.c_uint64(lib.fuwari_start())
+        # The crate keeps one captured frame, which the next capture frees.
+        # OCR captures on its own thread and freezing on Qt's, so without this
+        # one could free the frame the other is still copying.
+        self._capture_lock = threading.Lock()
 
     def shutdown(self):
         lib.fuwari_shutdown(self.handle)
@@ -191,15 +197,16 @@ class LayerShell:
     def capture(self, x, y, w, h):
         out_w = ctypes.c_uint32(0)
         out_h = ctypes.c_uint32(0)
-        ptr = lib.fuwari_capture(self.handle, x, y, w, h,
-                                 ctypes.byref(out_w), ctypes.byref(out_h))
-        if not ptr:
-            return None
-        cw, ch = out_w.value, out_h.value
-        n = cw * ch * 4
-        buf = ctypes.cast(ptr, ctypes.POINTER(ctypes.c_ubyte * n)).contents
-        rgba = np.frombuffer(buf, dtype=np.uint8).reshape((ch, cw, 4))
-        return rgba[:, :, :3].copy()
+        with self._capture_lock:
+            ptr = lib.fuwari_capture(self.handle, x, y, w, h,
+                                     ctypes.byref(out_w), ctypes.byref(out_h))
+            if not ptr:
+                return None
+            cw, ch = out_w.value, out_h.value
+            n = cw * ch * 4
+            buf = ctypes.cast(ptr, ctypes.POINTER(ctypes.c_ubyte * n)).contents
+            rgba = np.frombuffer(buf, dtype=np.uint8).reshape((ch, cw, 4))
+            return rgba[:, :, :3].copy()
 
     # --- OCR overlay ---
 
@@ -278,6 +285,11 @@ class LayerShell:
     def unfreeze(self):
         if _unfreeze is not None:
             _unfreeze(self.handle)
+
+    def hold_freeze(self, on):
+        """Whether clicking the frozen screen leaves it up."""
+        if _hold_freeze is not None:
+            _hold_freeze(self.handle, 1 if on else 0)
 
     def poll_unfrozen(self):
         """True once after the user has clicked the frozen screen away."""

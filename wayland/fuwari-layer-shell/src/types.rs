@@ -50,6 +50,8 @@ pub enum Command {
     /// physical pixels and must be a capture of the whole output.
     Freeze { width: u32, height: u32, data: Vec<u8> },
     Unfreeze,
+    /// While held, clicking the frozen screen does not close it.
+    HoldFreeze(bool),
     Shutdown,
 }
 

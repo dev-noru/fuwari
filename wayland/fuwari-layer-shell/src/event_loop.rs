@@ -98,6 +98,7 @@ pub fn start() -> (
                         Command::Freeze { width, height, data } =>
                             state.freeze(width, height, data),
                         Command::Unfreeze => state.unfreeze(),
+                        Command::HoldFreeze(on) => state.hold_freeze(on),
                         Command::Shutdown => state.request_exit(),
                         _ => {}
                     }

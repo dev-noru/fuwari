@@ -4,7 +4,7 @@
 //     cargo run --release --example test_freeze        5 second countdown
 //     cargo run --release --example test_freeze 10     10 seconds
 //
-// The box in the middle stands in for a word. Hovering it prints a line and
+// The box in the middle stands in for a word. Hovering it fills it in and
 // clicking it does nothing; clicking anywhere else closes the frozen screen.
 
 use fuwari_layer_shell::event_loop;
@@ -61,8 +61,19 @@ fn main() {
 
     loop {
         match evt_rx.recv_timeout(Duration::from_secs(60)) {
-            Ok(Event::HoverEnter(_)) => println!(">> On the box. The cursor is free."),
-            Ok(Event::HoverExit) => println!(">> Off the box."),
+            Ok(Event::HoverEnter(_)) => {
+                println!(">> On the box. The cursor is free.");
+                cmd_tx
+                    .send(Command::SetHighlight {
+                        x: w / 2 - 150, y: h / 2 - 50, width: 300, height: 100,
+                        data: [0u8, 200, 0, 255].repeat(300 * 100),
+                    })
+                    .ok();
+            }
+            Ok(Event::HoverExit) => {
+                println!(">> Off the box.");
+                cmd_tx.send(Command::ClearHighlight).ok();
+            }
             Ok(Event::Unfrozen) => {
                 println!(">> Closed by your click.");
                 break;

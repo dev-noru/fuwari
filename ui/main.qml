@@ -107,6 +107,8 @@ Window {
 
   property bool ocrActive: false
   readonly property bool overlayActive: bridge ? bridge.overlayActive : false
+  // The card window to use: see "overlay" in CardPreviewWindow.qml.
+  readonly property var cardPreviewWindow: overlayActive ? overlayCard : normalCard
 
   // Which surface the crate's drag ghost is currently moving. The drag
   // machinery is agnostic, so the answer has to be remembered here.
@@ -365,7 +367,15 @@ Window {
   SettingsWindow { id: settingsWindow }
   DefinitionWindow { id: definitionWindow }
   HistoryWindow { id: historyWindow }
-  CardPreviewWindow { id: cardPreviewWindow }
+  CardPreviewWindow {
+    id: normalCard
+    onVisibleChanged: bridge.set_window_open(visible)
+  }
+  CardPreviewWindow {
+    id: overlayCard
+    overlay: true
+    onVisibleChanged: bridge.set_window_open(visible)
+  }
 
   FirstRunWindow {
     id: firstWindow
@@ -465,6 +475,17 @@ Window {
         overlayHint.visible = false
         definitionWindow.visible = false
         mainWindow.visible = true
+      }
+    }
+    function onScreenFrozenChanged() {
+      // Whatever the popup was showing belongs to the other picture.
+      hideTimer.stop()
+      definitionWindow.visible = false
+      if (bridge.screenFrozen) {
+        // The frozen picture opened on top of the dot. Opening the dot again
+        // puts it back above, so there is still a way out of the overlay.
+        overlayHint.visible = false
+        overlayHint.visible = true
       }
     }
     function onOcrHovered(index, x, y, w, h, lemma) {

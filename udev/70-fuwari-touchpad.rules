@@ -1,0 +1,15 @@
+# Lets the logged-in user's Fuwari take over a PlayStation controller's
+# touchpad, for freezing the screen to look words up. Install with:
+#
+#   sudo cp udev/70-fuwari-touchpad.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload
+#   sudo udevadm trigger
+#
+# then reconnect the controller. The file name has to sort before
+# 73-seat-late.rules, which is what turns the "uaccess" tag into permission.
+
+# The touchpad itself, and the virtual copy Fuwari makes of it.
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{id/vendor}=="054c", ATTRS{name}=="*Touchpad", TAG+="uaccess"
+
+# Creating virtual input devices. Steam's own udev rules allow this as well.
+SUBSYSTEM=="misc", KERNEL=="uinput", TAG+="uaccess", OPTIONS+="static_node=uinput"

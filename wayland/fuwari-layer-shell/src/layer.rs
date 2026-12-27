@@ -5,7 +5,7 @@ use smithay_client_toolkit::{
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
     seat::{SeatHandler, SeatState, Capability},
-    seat::pointer::{PointerHandler, PointerEvent},
+    seat::pointer::{CursorIcon, PointerHandler, PointerEvent, ThemeSpec, ThemedPointer},
     shell::wlr_layer::{
         Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure,
     },
@@ -29,9 +29,29 @@ use wayland_protocols::wp::viewporter::client::{
 use std::num::NonZeroU32;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 // BTN_LEFT from linux/input-event-codes.h. Any other button cancels the drag.
 const BTN_LEFT: u32 = 272;
+
+/// Clicks this soon after freezing do not close the frozen screen. The click
+/// that asked for it, or a tap the desktop makes out of the finger lifting
+/// afterwards, can still be on its way.
+const FREEZE_GUARD: Duration = Duration::from_millis(500);
+
+/// Which layer the frozen screen goes on.
+///
+/// Normally the overlay layer, where whatever opens later, like the popup,
+/// ends up on top. KWin does it the other way round: a surface that does not
+/// take the focus opens *below* the focused one in the same layer, and the
+/// focused one is the frozen screen. One layer down solves that, and it still
+/// covers the game, since KWin lowers a fullscreen window that is not focused.
+/// Other compositors keep fullscreen windows above that layer regardless.
+fn frozen_layer() -> Layer {
+    let on_kwin = std::env::var("XDG_CURRENT_DESKTOP")
+        .is_ok_and(|names| names.split(':').any(|n| n.eq_ignore_ascii_case("KDE")));
+    if on_kwin { Layer::Top } else { Layer::Overlay }
+}
 
 /// The still picture shown while the screen is frozen.
 ///
@@ -86,6 +106,10 @@ pub struct OverlayState {
     /// The closing click has been pressed but not released. The surface stays
     /// up until the release so that it cannot reach the game.
     freeze_closing: bool,
+    frozen_at: Instant,
+    /// Set while a window of Fuwari's is open on top: a click beside it should
+    /// not take the picture away and hand the mouse back to the game.
+    freeze_held: bool,
     subcompositor: Option<SubcompositorState>,
     viewporter: Option<WpViewporter>,
     // Region select surface
@@ -123,7 +147,7 @@ pub struct OverlayState {
     drag_fill: f32,
     // Shared
     seat_state: SeatState,
-    pointer: Option<wayland_client::protocol::wl_pointer::WlPointer>,
+    pointer: Option<ThemedPointer>,
     pointer_pos: (f64, f64),
     evt_tx: Option<std::sync::mpsc::Sender<crate::types::Event>>,
     regions: Vec<crate::types::Region>,
@@ -269,13 +293,18 @@ impl SeatHandler for OverlayState {
 
     fn new_capability(&mut self, _conn: &Connection, qh: &QueueHandle<Self>, seat: WlSeat, capability: Capability) {
         if capability == Capability::Pointer && self.pointer.is_none() {
-            self.pointer = Some(self.seat_state.get_pointer(qh, &seat).expect("failed to create pointer"));
+            let cursor_surface = self.compositor_state.create_surface(qh);
+            self.pointer = Some(
+                self.seat_state
+                    .get_pointer_with_theme(qh, &seat, self.shm.wl_shm(), cursor_surface, ThemeSpec::System)
+                    .expect("failed to create pointer"),
+            );
         }
     }
 
     fn remove_capability(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, _seat: WlSeat, capability: Capability) {
-        if capability == Capability::Pointer && self.pointer.is_some() {
-            self.pointer.take().unwrap().release();
+        if capability == Capability::Pointer {
+            self.pointer = None; // dropping it releases the pointer
         }
     }
 }
@@ -283,7 +312,7 @@ impl SeatHandler for OverlayState {
 impl PointerHandler for OverlayState {
     fn pointer_frame(
         &mut self,
-        _conn: &Connection,
+        conn: &Connection,
         _qh: &QueueHandle<Self>,
         _pointer: &wayland_client::protocol::wl_pointer::WlPointer,
         events: &[PointerEvent],
@@ -302,6 +331,14 @@ impl PointerHandler for OverlayState {
 
             match event.kind {
                 Enter { .. } => {
+                    // Whoever has the pointer decides what it looks like, and
+                    // until we say so it keeps the last look it was given.
+                    // Over a game that hides its cursor, that is no cursor.
+                    if let Some(pointer) = &self.pointer {
+                        if let Err(e) = pointer.set_cursor(conn, CursorIcon::Default) {
+                            eprintln!("fuwari: could not show the cursor: {e}");
+                        }
+                    }
                     if on_drag {
                         // First event we get: the implicit grab from the
                         // toolbar press has ended and focus is finally ours.
@@ -348,7 +385,8 @@ impl PointerHandler for OverlayState {
                         && self.frozen
                         && self.hit_test(event.position.0, event.position.1).is_none()
                     {
-                        if button == BTN_LEFT {
+                        if button == BTN_LEFT && !self.freeze_held
+                            && self.frozen_at.elapsed() >= FREEZE_GUARD {
                             self.freeze_closing = true;
                         }
                     } else {
@@ -564,7 +602,7 @@ impl OverlayState {
         let layer_surface = self.layer_shell.create_layer_surface(
             &qh,
             surface,
-            Layer::Overlay,
+            if self.frozen { frozen_layer() } else { Layer::Overlay },
             Some("fuwari_overlay"),
             output.as_ref(),
         );
@@ -618,6 +656,8 @@ impl OverlayState {
             self.freeze_over_overlay = self.layer_surface.is_some();
         }
         self.frozen = true;
+        self.frozen_at = Instant::now();
+        self.freeze_held = false;
         self.freeze_closing = false;
         self.backdrop = None;
         // Whatever was recognised before describes a different frame.
@@ -640,6 +680,11 @@ impl OverlayState {
         self.backdrop = Some(Backdrop {
             subsurface, surface, viewport, width, height, data, shown: None,
         });
+    }
+
+    /// Let another window of Fuwari's be used on top of the frozen screen.
+    pub fn hold_freeze(&mut self, on: bool) {
+        self.freeze_held = on && self.frozen;
     }
 
     /// Give the screen back, restoring the overlay if it was up before.
@@ -1258,6 +1303,8 @@ pub fn new(
         backdrop: None,
         freeze_over_overlay: false,
         freeze_closing: false,
+        frozen_at: Instant::now(),
+        freeze_held: false,
         subcompositor,
         viewporter,
         select_surface: None,

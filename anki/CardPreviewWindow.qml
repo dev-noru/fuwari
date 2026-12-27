@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Window
 import QtQuick.Controls
+import org.kde.layershell 1.0 as LayerShell
 
 // Card Preview Window creation on adding cards.
 
@@ -39,6 +40,27 @@ Window {
     // keeps it around, so it can be turned back on before adding.
     property bool useClip: true
     property bool useImage: true
+
+    // Open as an overlay instead of an ordinary window. An ordinary one would
+    // be behind a fullscreen game, or behind the frozen screen. The window
+    // manager can't move or resize an overlay, so it is a bit bigger.
+    property bool overlay: false
+
+    Component.onCompleted: {
+        // Has to happen before the window is first shown, and can't be undone,
+        // which is why there are two card windows and not one that switches.
+        if (!root.overlay || (bridge && bridge.legacyWindows)) return
+        root.width = 480
+        root.height = 420
+        LayerShell.Window.layer = LayerShell.Window.LayerOverlay
+        LayerShell.Window.screen = bridge ? bridge.startupScreen : null
+        // Attached to no edge puts it in the middle of the screen.
+        LayerShell.Window.anchors = LayerShell.Window.AnchorNone
+        // The fields can be edited, so it needs the keyboard. That also makes
+        // a game that locks the mouse let go of it.
+        LayerShell.Window.keyboardInteractivity = LayerShell.Window.KeyboardInteractivityExclusive
+        LayerShell.Window.exclusionZone = -1
+    }
 
     onVisibleChanged: {
         if (visible) {

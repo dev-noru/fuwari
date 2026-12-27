@@ -30,7 +30,11 @@ DEFAULT_SETTINGS = {
     # placement and popup positioning all become Fuwari's problem. Turning this
     # on gives up floating-above-fullscreen and hands all of that back to the
     # WM, which is how the app behaved before layer-shell was introduced.
-    'legacy_windows': False
+    'legacy_windows': False,
+    # Take over a PlayStation controller's touchpad while the overlay is up:
+    # clicking it freezes the screen, so words can be looked up in games that
+    # lock the mouse. Needs udev/70-fuwari-touchpad.rules installed.
+    'touchpad_freeze': False
 }
 
 def load_settings():

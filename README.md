@@ -66,6 +66,23 @@ To import a dictionary, drop any Yomitan-format `.zip` file into `~/.local/share
 - **Kanji:** KANJIDIC from [jmdict-yomitan](https://github.com/themoeway/jmdict-yomitan)
 - **Monolingual & Frequency:** See [MarvNC's Yomitan dictionary collection](https://github.com/MarvNC/yomitan-dictionaries)
 
+### Looking Words Up in Games That Lock the Mouse
+Some games keep the mouse for their camera, so there is no cursor to hover words with. With a
+PlayStation controller, Fuwari can use its touchpad instead: click it to freeze the screen, slide to a
+word, and click an empty spot to go back to the game. The game keeps running behind the frozen picture.
+
+Fuwari needs permission to use the touchpad. From the Fuwari folder, once:
+```bash
+sudo cp udev/70-fuwari-touchpad.rules /etc/udev/rules.d/
+sudo udevadm control --reload
+sudo udevadm trigger
+```
+Reconnect the controller, then turn on **Click the controller touchpad to freeze the screen** in
+Settings → OCR. It works while the overlay is on. This also needs `python-evdev` (Arch) or
+`pip install evdev-binary`.
+
+If you use Steam Input, set the touchpad to **None** in the game's controller layout.
+
 ### Compositor Setups
 Most tiling Wayland compositors will attempt to tile or resize Fuwari's windows. To prevent
 this, add the appropriate window rule for your compositor below:
