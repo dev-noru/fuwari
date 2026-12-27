@@ -40,7 +40,7 @@ PYBIN=$(ls "$APPDIR"/opt/python*/bin/python3.* | grep -E 'python3\.[0-9]+$' | he
 # ── 4. Fuwari source + native layer-shell .so ────────────────────────
 install -d "$APPDIR/opt/fuwari"
 cp "$SRC"/*.py "$APPDIR/opt/fuwari/"
-cp -r "$SRC/ui" "$SRC/dictionary" "$SRC/ocr" "$SRC/anki" "$SRC/wayland" "$APPDIR/opt/fuwari/"
+cp -r "$SRC/ui" "$SRC/dictionary" "$SRC/ocr" "$SRC/anki" "$SRC/wayland" "$SRC/udev" "$APPDIR/opt/fuwari/"
 rm -rf "$APPDIR/opt/fuwari/wayland/fuwari-layer-shell/target"
 # dev-only helpers live in scripts/ and are simply not copied
 # development-only helpers, not part of the app

@@ -9,6 +9,15 @@ Item {
     property bool joinLines: true
     property bool portalReset: false
     property string padStatus: ""
+    // Permission for the touchpad: "", "asking", or how asking went.
+    property string padAccess: ""
+    Connections {
+        target: bridge
+        function onTouchpadAccessResult(result) {
+            root.padAccess = result
+            root.padStatus = bridge.touchpad_status()
+        }
+    }
     property bool saved: false
 
     // Scan speed and sensitivity used to be saved as preset names. Kept so
@@ -291,14 +300,69 @@ Item {
                 text: ({
                     ready: "Touchpad found and ready.",
                     no_touchpad: "No PlayStation touchpad found. Is the controller connected?",
-                    no_permission: "Touchpad found, but Fuwari is not allowed to use it yet. " +
-                                   "Install the udev rule; the README says how.",
+                    no_permission: root.padAccess === "done"
+                        ? "Permission added. Reconnect the controller to finish."
+                        : root.padAccess === "failed"
+                        ? "Fuwari could not add the permission itself. Run these " +
+                          "commands in a terminal instead:"
+                        : "Touchpad found, but Fuwari needs your permission to use it. " +
+                          "You only have to do this once.",
                     no_library: "The evdev Python package is missing."
                 })[root.padStatus] || ""
                 color: root.padStatus === "ready" ? palette.windowText : "orange"
                 wrapMode: Text.WordWrap
                 width: parent.width
                 font.pixelSize: 11
+            }
+            Button {
+                visible: padCheck.checked && root.padStatus === "no_permission"
+                         && root.padAccess !== "done" && root.padAccess !== "failed"
+                enabled: root.padAccess !== "asking"
+                text: root.padAccess === "asking" ? "Waiting for your password…"
+                                                  : "Allow touchpad access"
+                onClicked: {
+                    root.padAccess = "asking"
+                    bridge.allow_touchpad()
+                }
+            }
+            Column {
+                visible: padCheck.checked && root.padStatus === "no_permission"
+                         && root.padAccess === "failed"
+                width: parent.width
+                spacing: 6
+                Rectangle {
+                    width: parent.width
+                    height: commandText.implicitHeight + 12
+                    color: palette.base
+                    radius: 4
+                    TextEdit {
+                        id: commandText
+                        anchors.fill: parent
+                        anchors.margins: 6
+                        text: root.padAccess === "failed" ? bridge.touchpad_commands() : ""
+                        readOnly: true
+                        selectByMouse: true
+                        wrapMode: TextEdit.WrapAnywhere
+                        color: palette.text
+                        font.family: "monospace"
+                        font.pixelSize: 11
+                    }
+                }
+                Row {
+                    spacing: 6
+                    Button {
+                        text: "Copy"
+                        onClicked: {
+                            commandText.selectAll()
+                            commandText.copy()
+                            commandText.deselect()
+                        }
+                    }
+                    Button {
+                        text: "Try again"
+                        onClicked: root.padAccess = ""
+                    }
+                }
             }
             // The controller may be connected while this page is open.
             Timer {

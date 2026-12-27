@@ -1,5 +1,6 @@
 # Lets the logged-in user's Fuwari take over a PlayStation controller's
-# touchpad, for freezing the screen to look words up. Install with:
+# touchpad, for freezing the screen to look words up. Settings -> OCR installs
+# this for you. By hand it is:
 #
 #   sudo cp udev/70-fuwari-touchpad.rules /etc/udev/rules.d/
 #   sudo udevadm control --reload

@@ -85,15 +85,16 @@ Or leave the touchpad alone and use the buttons:
 
 In vertical text the D-pad follows the writing: down is the next word, left is the next line.
 
-Fuwari needs permission to use the touchpad. From the Fuwari folder, once:
-```bash
-sudo cp udev/70-fuwari-touchpad.rules /etc/udev/rules.d/
-sudo udevadm control --reload
-sudo udevadm trigger
-```
-Reconnect the controller, then turn on **Click the controller touchpad to freeze the screen** in
-Settings → OCR. It works while the overlay is on. This also needs `python-evdev` (Arch) or
-`pip install evdev-binary`.
+To set it up, connect the controller and turn on **Click the controller touchpad to freeze the screen**
+in Settings → OCR. The first time, press **Allow touchpad access** below it and enter your password. If
+your system has no password window, Fuwari shows the commands to run instead. It works while the overlay
+is on.
+
+The button installs [this udev rule](udev/70-fuwari-touchpad.rules) to `/etc/udev/rules.d/`. To undo it,
+delete `/etc/udev/rules.d/70-fuwari-touchpad.rules` and restart.
+
+When running from source this also needs `python-evdev` (Arch) or `pip install evdev-binary`. The AppImage
+includes it.
 
 If you use Steam Input, set the touchpad to **None** in the game's controller layout.
 

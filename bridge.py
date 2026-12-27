@@ -183,6 +183,8 @@ class Bridge(QObject):
     # The controller's touchpad was clicked. Emitted on the touchpad's thread.
     padClicked = Signal()
     screenFrozenChanged = Signal()
+    # How asking for touchpad permission went: "done", "cancelled", "failed".
+    touchpadAccessResult = Signal(str)
     # Controller buttons. The first three are emitted on the gamepad's thread.
     padAction = Signal(str)
     padScroll = Signal(float)
@@ -1353,6 +1355,18 @@ class Bridge(QObject):
     def touchpad_status(self):
         from ocr.touchpad import status
         return status()
+
+    @Slot()
+    def allow_touchpad(self):
+        """Ask for the administrator password and install the udev rule."""
+        from ocr.touchpad_access import install
+        threading.Thread(target=lambda: self.touchpadAccessResult.emit(install()),
+                         daemon=True).start()
+
+    @Slot(result=str)
+    def touchpad_commands(self):
+        from ocr.touchpad_access import manual_commands
+        return manual_commands()
 
     @Slot()
     def toggle_overlay(self):
