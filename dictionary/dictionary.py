@@ -324,6 +324,11 @@ def _terms_exist(surfaces):
     return {row[0]: row[1] for row in cur.fetchall()}
 
 
+# Words that only do grammar: particles, auxiliaries like です, and symbols.
+# Moving with a controller skips them.
+_GRAMMAR = {'助詞', '助動詞', '補助記号', '記号', '空白'}
+
+
 def _merge(words, sentence):
     """Fold adjacent short-unit tokens into the longest form the dictionary
     knows. UniDic splits at morpheme boundaries, which is finer than what a
@@ -351,6 +356,8 @@ def _merge(words, sentence):
                     'candidates': [surface],
                     'reading': found.get(surface, ''),
                     'pos': '',
+                    # では and には are still particles once merged.
+                    'grammar': all(w['grammar'] for w in words[i:i + n]),
                     'start': words[i]['start'],
                     'end': words[i + n - 1]['end'],
                 })
@@ -385,6 +392,7 @@ def tokenize(sentence):
             'candidates': cands,
             'reading': kana.translate(_KATA_TO_HIRA) if kana else '',
             'pos': word.feature.pos1 or '',
+            'grammar': word.feature.pos1 in _GRAMMAR,
             'start': start,
             'end': end,
         })

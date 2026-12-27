@@ -51,6 +51,17 @@ Window {
         }
     }
 
+    // Make a card of the word shown. Also reached with a controller button.
+    function mine() {
+        if (root.visible && root.currentResults.length > 0)
+            mineMouse.mine()
+    }
+
+    function scrollBy(amount) {
+        flick.contentY = Math.max(0, Math.min(flick.contentHeight - flick.height,
+                                              flick.contentY + amount))
+    }
+
     function _reportMask() {
         if (!bridge) return
         if (!visible) { bridge.set_popup_mask(0, 0, 0, 0); return }
@@ -87,7 +98,11 @@ Window {
 
     SystemPalette { id: palette; colorGroup: SystemPalette.Active }
 
+    // A new word is read from the top, however far down the last one was.
+    onCurrentResultsChanged: flick.contentY = 0
+
     Flickable {
+        id: flick
         anchors.fill: parent
         contentHeight: contentCol.implicitHeight
         clip: true
@@ -149,7 +164,8 @@ Window {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: {
+                        onClicked: root.mine()
+                        function mine() {
                             var s = JSON.parse(bridge.get_settings())
                             var fieldMap = s.field_map
                             // Freeze the audio buffer now, at the moment of

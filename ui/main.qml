@@ -333,7 +333,12 @@ Window {
 
   function showOverlayLookup(x, y, w, h, token) {
     if (!mainWindow.fillDefinition(token)) {
-      hideTimer.restart()
+      // Moving with buttons never "leaves" a word, so nothing else would
+      // take the previous word's popup away.
+      if (bridge.padNavigating)
+        definitionWindow.visible = false
+      else
+        hideTimer.restart()
       return
     }
 
@@ -367,6 +372,10 @@ Window {
   SettingsWindow { id: settingsWindow }
   DefinitionWindow { id: definitionWindow }
   HistoryWindow { id: historyWindow }
+  PadHintWindow {
+    cardOpen: mainWindow.cardPreviewWindow.visible
+    visible: bridge !== null && bridge.padConnected && bridge.screenFrozen
+  }
   CardPreviewWindow {
     id: normalCard
     onVisibleChanged: bridge.set_window_open(visible)
@@ -394,6 +403,9 @@ Window {
       // Never hide something the pointer is sitting on. onPopupHoveredChanged
       // restarts this once the pointer actually leaves.
       if (definitionWindow.popupHovered)
+        return
+      // Picked with the controller: the pointer has no say in it.
+      if (bridge.padNavigating)
         return
       // In legacy mode the compositor places the popup beside the main window
       // rather than under the cursor, so the pointer cannot reach it within
@@ -476,6 +488,19 @@ Window {
         definitionWindow.visible = false
         mainWindow.visible = true
       }
+    }
+    function onCardRequested() { definitionWindow.mine() }
+    function onCardAction(action) {
+      if (action === "confirm") mainWindow.cardPreviewWindow.add()
+      else if (action === "back") mainWindow.cardPreviewWindow.visible = false
+      else if (action === "up") mainWindow.cardPreviewWindow.scrollBy(-60)
+      else if (action === "down") mainWindow.cardPreviewWindow.scrollBy(60)
+    }
+    function onPadScroll(amount) {
+      if (mainWindow.cardPreviewWindow.visible)
+        mainWindow.cardPreviewWindow.scrollBy(amount * 12)
+      else if (definitionWindow.visible)
+        definitionWindow.scrollBy(amount * 12)
     }
     function onScreenFrozenChanged() {
       // Whatever the popup was showing belongs to the other picture.

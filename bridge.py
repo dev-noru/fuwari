@@ -107,6 +107,10 @@ def _is_related_form(sense):
 # Long enough that crossing words on the way to the popup does not register,
 # short enough that reading word by word still feels immediate.
 HOVER_DWELL = 0.11
+# After moving with the controller, how long to disregard the pointer. The
+# popup moving can uncover or cover a word under a pointer that is just lying
+# there, which looks the same as hovering it.
+NAV_QUIET = 0.4
 
 # Glyph masking. Absolute brightness thresholds do not survive a change of
 # scene -- white text over a sunlit sky and white text over a dark room need
@@ -179,6 +183,17 @@ class Bridge(QObject):
     # The controller's touchpad was clicked. Emitted on the touchpad's thread.
     padClicked = Signal()
     screenFrozenChanged = Signal()
+    # Controller buttons. The first three are emitted on the gamepad's thread.
+    padAction = Signal(str)
+    padScroll = Signal(float)
+    padPresent = Signal(bool)
+    padConnectedChanged = Signal()
+    padNavigatingChanged = Signal()
+    # For QML: make a card of the word shown, and buttons for an open card.
+    cardRequested = Signal()
+    cardAction = Signal(str)
+    # A frozen screen has been read. Emitted on the thread that read it.
+    frozenRead = Signal(int)
     # A message for the user about OCR, e.g. that the wrong screen was shared.
     ocrMessage = Signal(str)
     # UniDic download: installed state, progress in MB, and the outcome.
@@ -236,6 +251,17 @@ class Bridge(QObject):
         # closed can tell that nobody is waiting for it any more.
         self._freeze_id = 0
         self.padClicked.connect(self.freeze_screen)
+        # Moving between words with the controller.
+        self._gamepad = None
+        self._pad_connected = False
+        self._nav = None            # WordMap of the frozen screen
+        self._nav_index = None      # the word selected last
+        self._pad_navigating = False
+        self._nav_quiet_until = 0.0
+        self._ocr_block_ids = {}
+        self.padAction.connect(self._on_pad_action)
+        self.padPresent.connect(self._on_pad_present)
+        self.frozenRead.connect(self._on_frozen_read)
         self._ocr_hover_timer = QTimer(self)
         self._ocr_hover_timer.setInterval(16)
         self._ocr_hover_timer.timeout.connect(self._poll_ocr_hover)
@@ -798,6 +824,7 @@ class Bridge(QObject):
             if bid in blocks_box
         }
         self._ocr_token_chars = char_boxes
+        self._ocr_block_ids = block_of
 
         self._ocr_regions = regions
         self._ocr_words = words
@@ -999,6 +1026,10 @@ class Bridge(QObject):
         if not self._overlay_active or self._layershell is None:
             return
         polled = self._layershell.poll_hover()
+        if time.monotonic() < self._nav_quiet_until:
+            polled = -2
+        elif polled != -2:
+            self._set_pad_navigating(False)
         if polled != -2 and polled != self._hover_candidate:
             self._hover_candidate = polled
             self._hover_since = time.monotonic()
@@ -1020,8 +1051,13 @@ class Bridge(QObject):
             self._set_ocr_highlighting(False)
             self.ocrHoverEnded.emit()
             return
+        self._show_word(index)
+
+    def _show_word(self, index):
+        """Highlight a word and look it up, hovered or picked with buttons."""
         if index >= len(self._ocr_words):
             return
+        self._nav_index = index
         entry = self._ocr_tokens.get(index)
         if entry is None:
             return
@@ -1170,6 +1206,7 @@ class Bridge(QObject):
                 return
             self.process_clipboard(text)
             self._on_ocr_geometry(blocks, origin, size, image)
+            self.frozenRead.emit(this_freeze)
 
         threading.Thread(target=read, daemon=True).start()
 
@@ -1198,7 +1235,71 @@ class Bridge(QObject):
         # unfreezing, so there is nothing to tell it here.
         self._ocr_regions = []
         self._ocr_tokens = {}
+        self._nav = None
+        self._nav_index = None
+        self._set_pad_navigating(False)
         self._reset_hover()
+
+    # --- moving with the controller ------------------------------------------
+
+    @Slot(int)
+    def _on_frozen_read(self, freeze_id):
+        if freeze_id != self._freeze_id:
+            return
+        from ocr.navigation import WordMap
+        words = self._ocr_words
+        shown = [i for i in sorted(self._ocr_tokens) if i in self._ocr_block_ids]
+        # Particles are skipped, unless there is nothing else to stop at.
+        worth = [i for i in shown if not words[i].get('grammar')] or shown
+        self._nav = WordMap([(i, self._ocr_block_ids[i],
+                              self._ocr_token_chars.get(i)) for i in worth])
+        # Not without a controller, or if the touchpad got to a word first.
+        if self._pad_connected and self._ocr_hover_last in (None, -1):
+            self._select_word(self._nav.start())
+
+    def _select_word(self, index):
+        if index is None or index not in self._ocr_tokens:
+            return
+        self._nav_quiet_until = time.monotonic() + NAV_QUIET
+        self._set_pad_navigating(True)
+        # As if it were being hovered, so moving the pointer takes over.
+        self._hover_candidate = index
+        self._ocr_hover_last = index
+        self._show_word(index)
+
+    @Slot(str)
+    def _on_pad_action(self, action):
+        if not self._frozen:
+            return
+        elif self._window_open:
+            self.cardAction.emit(action)
+        elif action == 'back':
+            self.unfreeze_screen()
+        elif action == 'card':
+            self.cardRequested.emit()
+        elif action != 'confirm' and self._nav is not None:
+            index = self._nav.move(self._nav_index, action)
+            # At an edge it stays put, but a selection the pointer has
+            # cleared in the meantime comes back.
+            if index != self._nav_index or self._ocr_hover_last != index:
+                self._select_word(index)
+
+    @Slot(bool)
+    def _on_pad_present(self, present):
+        self._pad_connected = present
+        self.padConnectedChanged.emit()
+
+    def _set_pad_navigating(self, on):
+        if on != self._pad_navigating:
+            self._pad_navigating = on
+            self.padNavigatingChanged.emit()
+
+    padConnected = Property(bool, lambda self: self._pad_connected,
+                            notify=padConnectedChanged)
+    # Whether the word shown was picked with buttons rather than hovered, in
+    # which case the pointer not being on it means nothing.
+    padNavigating = Property(bool, lambda self: self._pad_navigating,
+                             notify=padNavigatingChanged)
 
     @Slot(bool)
     def set_window_open(self, is_open):
@@ -1211,6 +1312,9 @@ class Bridge(QObject):
         self._window_open = bool(is_open)
         if self._frozen:
             self._ls().hold_freeze(self._window_open)
+            if not is_open and self._pad_navigating:
+                # Back to the word the card was for.
+                self._select_word(self._nav_index)
         self._update_touchpad()
 
     def _update_touchpad(self):
@@ -1227,11 +1331,23 @@ class Bridge(QObject):
             self._touchpad = TouchpadGrabber(self.padClicked.emit,
                                              self.ocrMessage.emit)
             self._touchpad.start()
+            from ocr.gamepad import GamepadReader
+            self._gamepad = GamepadReader(self.padAction.emit,
+                                          self.padScroll.emit,
+                                          self.padPresent.emit)
+            self._gamepad.start()
         elif not wanted and self._touchpad is not None:
             self._touchpad.stop()
             self._touchpad = None
+            self._gamepad.stop()
+            self._gamepad = None
+            self._on_pad_present(False)
         if self._touchpad is not None:
-            self._touchpad.set_passing(self._frozen or self._window_open)
+            in_use = self._frozen or self._window_open
+            self._touchpad.set_passing(in_use)
+            # Only then: a card left open on the desktop must not react to
+            # buttons pressed in a game.
+            self._gamepad.set_listening(self._frozen)
 
     @Slot(result=str)
     def touchpad_status(self):

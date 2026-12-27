@@ -278,8 +278,9 @@ Item {
             Text {
                 text: "For games that lock the mouse. While the overlay is on, the " +
                       "touchpad stops moving the mouse, and clicking it freezes the " +
-                      "screen so you can look words up. Click an empty spot to go " +
-                      "back. PlayStation controllers only."
+                      "screen so you can look words up. Then use the touchpad, or " +
+                      "the D-pad to move between words, △ to make a card and ○ " +
+                      "to go back. PlayStation controllers only."
                 color: Qt.rgba(palette.windowText.r, palette.windowText.g, palette.windowText.b, 0.6)
                 wrapMode: Text.WordWrap
                 width: parent.width

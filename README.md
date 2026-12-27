@@ -71,6 +71,20 @@ Some games keep the mouse for their camera, so there is no cursor to hover words
 PlayStation controller, Fuwari can use its touchpad instead: click it to freeze the screen, slide to a
 word, and click an empty spot to go back to the game. The game keeps running behind the frozen picture.
 
+Or leave the touchpad alone and use the buttons:
+
+| Button | On the frozen screen | With an Anki card open |
+|---|---|---|
+| D-pad left / right | Previous / next word, skipping particles | |
+| D-pad up / down | Line above / below | Scroll |
+| L1 / R1 | Previous / next block of text | |
+| Right stick | Scroll the definition | Scroll |
+| △ | Make an Anki card | |
+| ✕ | | Add the card |
+| ○ | Back to the game | Cancel |
+
+In vertical text the D-pad follows the writing: down is the next word, left is the next line.
+
 Fuwari needs permission to use the touchpad. From the Fuwari folder, once:
 ```bash
 sudo cp udev/70-fuwari-touchpad.rules /etc/udev/rules.d/

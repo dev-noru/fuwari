@@ -67,6 +67,7 @@ Window {
             // Fresh for every card, or "off" would carry over to the next one.
             useClip = true
             useImage = true
+            flick.contentY = 0
         }
         if (visible && hasClip) {
             peaks = bridge.sentence_audio_peaks(160)
@@ -76,7 +77,19 @@ Window {
         }
     }
  
+    // Reached with controller buttons.
+    function add() {
+        if (root.visible)
+            addButton.add()
+    }
+
+    function scrollBy(amount) {
+        flick.contentY = Math.max(0, Math.min(flick.contentHeight - flick.height,
+                                              flick.contentY + amount))
+    }
+
     Flickable {
+            id: flick
             anchors.fill: parent
             contentHeight: contentCol.implicitHeight
             clip: true
@@ -266,8 +279,10 @@ Window {
           Row {
             spacing: 8
             Button {
+              id: addButton
               text: "Add"
-              onClicked: {
+              onClicked: add()
+              function add() {
                   var flatFields = {}
                   for (var i = 0; i < root.fields.length; i++) {
                       var f = root.fields[i]
