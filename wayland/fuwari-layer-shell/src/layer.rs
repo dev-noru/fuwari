@@ -10,14 +10,21 @@ use smithay_client_toolkit::{
         Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure,
     },
     shell::WaylandSurface,
-    delegate_compositor, delegate_output, delegate_registry, delegate_layer, delegate_shm, delegate_seat, delegate_pointer,
+    subcompositor::SubcompositorState,
+    delegate_subcompositor, delegate_compositor, delegate_output, delegate_registry, delegate_layer, delegate_shm, delegate_seat, delegate_pointer,
 };
 use wayland_client::{
     globals::registry_queue_init,
     protocol::wl_output::WlOutput,
     protocol::wl_seat::WlSeat,
     protocol::wl_shm,
-    Connection, QueueHandle,
+    protocol::wl_subsurface::WlSubsurface,
+    protocol::wl_surface::WlSurface,
+    Connection, Dispatch, QueueHandle,
+};
+use wayland_protocols::wp::viewporter::client::{
+    wp_viewport::{self, WpViewport},
+    wp_viewporter::{self, WpViewporter},
 };
 use std::num::NonZeroU32;
 use std::sync::atomic::Ordering;
@@ -25,6 +32,35 @@ use std::sync::Arc;
 
 // BTN_LEFT from linux/input-event-codes.h. Any other button cancels the drag.
 const BTN_LEFT: u32 = 272;
+
+/// The still picture shown while the screen is frozen.
+///
+/// A subsurface placed *below* the OCR surface, rather than pixels painted into
+/// it, for two reasons. The OCR surface is drawn in logical pixels, so on a
+/// scaled monitor the picture would come out blurry; and the compositor is
+/// obliged to keep a subsurface in its place, whereas two separate layer
+/// surfaces have no guaranteed order.
+struct Backdrop {
+    subsurface: WlSubsurface,
+    surface: WlSurface,
+    viewport: Option<WpViewport>,
+    width: u32,
+    height: u32,
+    /// RGB888. Emptied once it has been copied into the buffer.
+    data: Vec<u8>,
+    /// Held only so the memory outlives the compositor's use of it.
+    shown: Option<(SlotPool, Buffer)>,
+}
+
+impl Drop for Backdrop {
+    fn drop(&mut self) {
+        if let Some(viewport) = self.viewport.take() {
+            viewport.destroy();
+        }
+        self.subsurface.destroy();
+        self.surface.destroy();
+    }
+}
 
 pub struct OverlayState {
     registry_state: RegistryState,
@@ -41,6 +77,17 @@ pub struct OverlayState {
     /// happens on every hover rather than only when the text changes.
     buffer: Option<Buffer>,
     buffer_dims: (u32, u32),
+    // Frozen screen. While frozen, layer_surface takes the pointer everywhere
+    // and holds the keyboard, instead of taking only the OCR regions.
+    frozen: bool,
+    backdrop: Option<Backdrop>,
+    /// Whether the OCR overlay was up before freezing, so it can be put back.
+    freeze_over_overlay: bool,
+    /// The closing click has been pressed but not released. The surface stays
+    /// up until the release so that it cannot reach the game.
+    freeze_closing: bool,
+    subcompositor: Option<SubcompositorState>,
+    viewporter: Option<WpViewporter>,
     // Region select surface
     select_surface: Option<LayerSurface>,
     first_select_configure: bool,
@@ -108,11 +155,20 @@ pub struct OverlayState {
 }
 
 delegate_compositor!(OverlayState);
+delegate_subcompositor!(OverlayState);
 delegate_output!(OverlayState);
 delegate_registry!(OverlayState);
 delegate_layer!(OverlayState);
 delegate_seat!(OverlayState);
 delegate_pointer!(OverlayState);
+
+// Neither of these ever sends an event, but the bindings need the impls.
+impl Dispatch<WpViewporter, ()> for OverlayState {
+    fn event(_: &mut Self, _: &WpViewporter, _: wp_viewporter::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+}
+impl Dispatch<WpViewport, ()> for OverlayState {
+    fn event(_: &mut Self, _: &WpViewport, _: wp_viewport::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+}
 
 impl ShmHandler for OverlayState {
     fn shm_state(&mut self) -> &mut Shm { &mut self.shm }
@@ -196,6 +252,9 @@ impl LayerShellHandler for OverlayState {
             }
         } else if self.first_configure {
             self.first_configure = false;
+            // Queued on the subsurface now and shown by draw()'s commit, so
+            // the picture and the overlay appear in the same frame.
+            self.draw_backdrop();
             // Regions may have been set while unconfigured; apply them now.
             self.update_input_region();
             self.draw(qh);
@@ -285,6 +344,13 @@ impl PointerHandler for OverlayState {
                             self.drag_start = Some(event.position);
                             self.drag_current = event.position;
                         }
+                    } else if on_ocr
+                        && self.frozen
+                        && self.hit_test(event.position.0, event.position.1).is_none()
+                    {
+                        if button == BTN_LEFT {
+                            self.freeze_closing = true;
+                        }
                     } else {
                         let (x, y) = self.pointer_pos;
                         for region in &self.regions {
@@ -307,6 +373,11 @@ impl PointerHandler for OverlayState {
                         // cannot fall through onto the window underneath.
                         if self.drag_done {
                             self.stop_drag();
+                        }
+                    } else if self.freeze_closing && button == BTN_LEFT {
+                        self.unfreeze();
+                        if let Some(tx) = &self.evt_tx {
+                            tx.send(crate::types::Event::Unfrozen).ok();
                         }
                     } else if self.region_select && button == BTN_LEFT {
                         if let Some((sx, sy)) = self.drag_start.take() {
@@ -478,6 +549,15 @@ impl OverlayState {
     }
 
     pub fn show(&mut self) {
+        if self.frozen {
+            // The surface is in use; put the overlay up once it is free.
+            self.freeze_over_overlay = true;
+            return;
+        }
+        self.map_overlay();
+    }
+
+    fn map_overlay(&mut self) {
         let qh = self.qh.clone();
         let surface = self.compositor_state.create_surface(&qh);
         let output = self.target_output.clone();
@@ -493,16 +573,150 @@ impl OverlayState {
         // Passing a stale self.width is what let a zero propagate forever.
         layer_surface.set_size(0, 0);
         layer_surface.set_exclusive_zone(-1);
-        layer_surface.set_keyboard_interactivity(KeyboardInteractivity::None);
+        // Taking the keyboard is what frees the cursor when frozen: a game's
+        // pointer lock only holds while its own window has focus.
+        layer_surface.set_keyboard_interactivity(if self.frozen {
+            KeyboardInteractivity::Exclusive
+        } else {
+            KeyboardInteractivity::None
+        });
         layer_surface.wl_surface().commit();
         self.layer_surface = Some(layer_surface);
         self.first_configure = true;
     }
 
     pub fn hide(&mut self) {
+        self.frozen = false;
+        self.backdrop = None;
+        self.freeze_over_overlay = false;
+        self.freeze_closing = false;
         self.layer_surface = None;
         self.first_configure = true;
     }
+
+    // --- Frozen screen ---
+
+    /// Show a still picture of the output and take input away from the game.
+    ///
+    /// This replaces the overlay's surface rather than changing it. KWin gives
+    /// a surface focus when it appears wanting the keyboard, but does not take
+    /// focus back when an existing one stops wanting it.
+    pub fn freeze(&mut self, width: u32, height: u32, data: Vec<u8>) {
+        if self.region_select || self.drag_active {
+            return;
+        }
+        if width == 0 || height == 0
+            || data.len() < width as usize * height as usize * 3
+        {
+            return;
+        }
+        if self.subcompositor.is_none() {
+            eprintln!("fuwari: compositor has no wl_subcompositor; cannot freeze");
+            return;
+        }
+        if !self.frozen {
+            self.freeze_over_overlay = self.layer_surface.is_some();
+        }
+        self.frozen = true;
+        self.freeze_closing = false;
+        self.backdrop = None;
+        // Whatever was recognised before describes a different frame.
+        self.forget_text();
+        self.map_overlay();
+
+        let (Some(subcompositor), Some(parent)) = (&self.subcompositor, &self.layer_surface) else {
+            return;
+        };
+        let parent = parent.wl_surface().clone();
+        let (subsurface, surface) = subcompositor.create_subsurface(parent.clone(), &self.qh);
+        subsurface.place_below(&parent);
+        // The picture itself never takes the pointer, so that everything goes
+        // to the OCR surface above it.
+        if let Ok(empty) = Region::new(&self.compositor_state) {
+            surface.set_input_region(Some(empty.wl_region()));
+        }
+        let viewport = self.viewporter.as_ref()
+            .map(|v| v.get_viewport(&surface, &self.qh, ()));
+        self.backdrop = Some(Backdrop {
+            subsurface, surface, viewport, width, height, data, shown: None,
+        });
+    }
+
+    /// Give the screen back, restoring the overlay if it was up before.
+    pub fn unfreeze(&mut self) {
+        if !self.frozen {
+            return;
+        }
+        self.frozen = false;
+        self.freeze_closing = false;
+        self.backdrop = None;
+        self.forget_text();
+        self.layer_surface = None;
+        self.first_configure = true;
+        if std::mem::take(&mut self.freeze_over_overlay) {
+            self.map_overlay();
+        }
+    }
+
+    fn forget_text(&mut self) {
+        self.regions.clear();
+        self.highlight = None;
+        if self.hovered.take().is_some() {
+            if let Some(tx) = &self.evt_tx {
+                tx.send(crate::types::Event::HoverExit).ok();
+            }
+        }
+    }
+
+    fn draw_backdrop(&mut self) {
+        let (screen_w, screen_h) = (self.width, self.height);
+        let Some(backdrop) = &mut self.backdrop else { return };
+        if backdrop.data.is_empty() || screen_w == 0 || screen_h == 0 {
+            return;
+        }
+        // With a viewport the buffer keeps every physical pixel and the
+        // compositor maps it onto the output. Without one the buffer has to be
+        // the output's logical size already.
+        let (w, h) = if backdrop.viewport.is_some() {
+            (backdrop.width, backdrop.height)
+        } else {
+            (screen_w, screen_h)
+        };
+        let Ok(mut pool) = SlotPool::new(w as usize * h as usize * 4, &self.shm) else {
+            return;
+        };
+        let Ok((buffer, canvas)) =
+            pool.create_buffer(w as i32, h as i32, w as i32 * 4, wl_shm::Format::Xrgb8888)
+        else {
+            return;
+        };
+        let (src_w, src_h) = (backdrop.width as usize, backdrop.height as usize);
+        for (y, row) in canvas.chunks_exact_mut(w as usize * 4).enumerate() {
+            let start = (y * src_h / h as usize) * src_w * 3;
+            let src = &backdrop.data[start..start + src_w * 3];
+            if src_w == w as usize {
+                for (out, rgb) in row.chunks_exact_mut(4).zip(src.chunks_exact(3)) {
+                    out.copy_from_slice(&[rgb[2], rgb[1], rgb[0], 255]);
+                }
+            } else {
+                for (x, out) in row.chunks_exact_mut(4).enumerate() {
+                    let rgb = &src[(x * src_w / w as usize) * 3..][..3];
+                    out.copy_from_slice(&[rgb[2], rgb[1], rgb[0], 255]);
+                }
+            }
+        }
+        if let Some(viewport) = &backdrop.viewport {
+            viewport.set_destination(screen_w as i32, screen_h as i32);
+        }
+        if buffer.attach_to(&backdrop.surface).is_err() {
+            return;
+        }
+        backdrop.surface.damage_buffer(0, 0, w as i32, h as i32);
+        backdrop.surface.commit();
+        backdrop.data = Vec::new();
+        backdrop.shown = Some((pool, buffer));
+    }
+
 
     pub fn request_exit(&mut self) {
         self.exit = true;
@@ -521,6 +735,13 @@ impl OverlayState {
             Some(s) => s.wl_surface().clone(),
             None => return,
         };
+        if self.frozen {
+            // Everywhere, so a click on nothing closes the frozen screen
+            // instead of landing on the game.
+            surface.set_input_region(None);
+            surface.commit();
+            return;
+        }
         let region = match Region::new(&self.compositor_state) {
             Ok(r) => r,
             Err(_) => return,
@@ -1014,6 +1235,10 @@ pub fn new(
     let (globals, event_queue) = registry_queue_init::<OverlayState>(&conn).unwrap();
     let qh = event_queue.handle();
     let compositor_state = CompositorState::bind(&globals, &qh).unwrap();
+    // Both optional: only freezing needs them.
+    let subcompositor =
+        SubcompositorState::bind(compositor_state.wl_compositor().clone(), &globals, &qh).ok();
+    let viewporter = globals.bind::<WpViewporter, _, _>(&qh, 1..=1, ()).ok();
     let output_state = OutputState::new(&globals, &qh);
     let layer_shell = LayerShell::bind(&globals, &qh).expect("compositor does not support wlr-layer-shell");
     let registry_state = RegistryState::new(&globals);
@@ -1029,6 +1254,12 @@ pub fn new(
         pool: None,
         buffer: None,
         buffer_dims: (0, 0),
+        frozen: false,
+        backdrop: None,
+        freeze_over_overlay: false,
+        freeze_closing: false,
+        subcompositor,
+        viewporter,
         select_surface: None,
         first_select_configure: true,
         select_pool: None,

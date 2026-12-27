@@ -78,6 +78,13 @@ impl FuwariHandle {
         latest
     }
 
+    fn take_unfrozen(&mut self) -> bool {
+        self.drain();
+        let before = self.stash.len();
+        self.stash.retain(|e| !matches!(e, types::Event::Unfrozen));
+        self.stash.len() != before
+    }
+
     fn take_click(&mut self) -> Option<usize> {
         self.drain();
         let idx = self
@@ -308,6 +315,52 @@ pub extern "C" fn fuwari_clear_highlight(ptr: *mut FuwariHandle) {
         let handle = &*ptr;
         handle.cmd_tx.send(crate::types::Command::ClearHighlight).ok();
     }
+}
+
+/// Cover the output with `data`, a still capture of the whole of it, and take
+/// the pointer and keyboard from the window underneath. `data` is tightly
+/// packed RGB888 in physical pixels, `width * height * 3` bytes; it is copied
+/// before this returns.
+///
+/// Regions, hover and highlight work as usual on top of it. Any regions set
+/// before this call are dropped, since they describe an older frame.
+#[unsafe(no_mangle)]
+pub extern "C" fn fuwari_freeze(
+    ptr: *mut FuwariHandle,
+    width: u32,
+    height: u32,
+    data: *const u8,
+    len: usize,
+) {
+    if ptr.is_null() || data.is_null() || width == 0 || height == 0 {
+        return;
+    }
+    if len < (width as usize) * (height as usize) * 3 {
+        return;
+    }
+    unsafe {
+        let handle = &*ptr;
+        let copied = std::slice::from_raw_parts(data, len).to_vec();
+        handle.cmd_tx.send(Command::Freeze { width, height, data: copied }).ok();
+    }
+}
+
+/// Take the frozen picture down. Harmless when nothing is frozen.
+#[unsafe(no_mangle)]
+pub extern "C" fn fuwari_unfreeze(ptr: *mut FuwariHandle) {
+    if ptr.is_null() { return; }
+    unsafe {
+        let handle = &*ptr;
+        handle.cmd_tx.send(Command::Unfreeze).ok();
+    }
+}
+
+/// 1 if the user has clicked the frozen screen away since the last call, else
+/// 0. Not reported for `fuwari_unfreeze`, which the caller already knows about.
+#[unsafe(no_mangle)]
+pub extern "C" fn fuwari_poll_unfrozen(ptr: *mut FuwariHandle) -> i32 {
+    if ptr.is_null() { return 0; }
+    unsafe { (&mut *ptr).take_unfrozen() as i32 }
 }
 
 /// Outline every region set by `fuwari_set_regions`, so their placement can be

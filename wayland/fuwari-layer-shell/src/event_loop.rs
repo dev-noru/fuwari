@@ -95,6 +95,9 @@ pub fn start() -> (
                         Command::SetHighlight { x, y, width, height, data } =>
                             state.set_highlight(x, y, width, height, data),
                         Command::ClearHighlight => state.clear_highlight(),
+                        Command::Freeze { width, height, data } =>
+                            state.freeze(width, height, data),
+                        Command::Unfreeze => state.unfreeze(),
                         Command::Shutdown => state.request_exit(),
                         _ => {}
                     }

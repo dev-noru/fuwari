@@ -100,6 +100,15 @@ _set_debug_boxes = _bind("fuwari_set_debug_boxes", None, [
     ctypes.c_uint32,                    # rgb, packed 0xRRGGBB
 ])
 
+_freeze = _bind("fuwari_freeze", None, [
+    ctypes.c_uint64,                    # handle
+    ctypes.c_uint32, ctypes.c_uint32,   # width, height, physical pixels
+    ctypes.c_void_p,                    # RGB888
+    ctypes.c_size_t,                    # byte count
+])
+_unfreeze = _bind("fuwari_unfreeze", None, [ctypes.c_uint64])
+_poll_unfrozen = _bind("fuwari_poll_unfrozen", ctypes.c_int32, [ctypes.c_uint64])
+
 lib.fuwari_screen_size.restype = None
 lib.fuwari_screen_size.argtypes = [
     ctypes.c_uint64,
@@ -248,6 +257,31 @@ class LayerShell:
         if _set_debug_boxes is None:
             return
         _set_debug_boxes(self.handle, 1 if on else 0, int(rgb) & 0xFFFFFF)
+
+    # --- frozen screen ---
+
+    def freeze(self, image):
+        """Cover the screen with `image` and take input away from the game.
+
+        image: the whole output as an RGB array, physical pixels, which is
+        what capture() returns for the output's full geometry. Regions set
+        before this are dropped; set new ones for the frozen frame. Returns
+        False if the library is too old to do it.
+        """
+        if _freeze is None:
+            return False
+        rgb = np.ascontiguousarray(image[:, :, :3], dtype=np.uint8)
+        h, w = rgb.shape[:2]
+        _freeze(self.handle, w, h, rgb.ctypes.data, rgb.nbytes)
+        return True
+
+    def unfreeze(self):
+        if _unfreeze is not None:
+            _unfreeze(self.handle)
+
+    def poll_unfrozen(self):
+        """True once after the user has clicked the frozen screen away."""
+        return _poll_unfrozen is not None and bool(_poll_unfrozen(self.handle))
 
     def select_region(self, timeout=30.0):
         lib.fuwari_start_region_select(self.handle)

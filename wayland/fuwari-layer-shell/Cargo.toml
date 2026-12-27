@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 smithay-client-toolkit = "0.18"
 wayland-client = "0.31"
+wayland-protocols = { version = "0.31", features = ["client"] }
 wayland-protocols-wlr = { version = "0.2", features = ["client"] }
 grim-rs = "0.2"
 

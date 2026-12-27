@@ -45,6 +45,11 @@ pub enum Command {
     /// glyph shape, so most of it is transparent.
     SetHighlight { x: i32, y: i32, width: i32, height: i32, data: Vec<u8> },
     ClearHighlight,
+    /// Cover the output with a still picture of itself and take the pointer and
+    /// keyboard from whatever is underneath. `data` is tightly packed RGB888 in
+    /// physical pixels and must be a capture of the whole output.
+    Freeze { width: u32, height: u32, data: Vec<u8> },
+    Unfreeze,
     Shutdown,
 }
 
@@ -56,5 +61,7 @@ pub enum Event {
     RegionSelected(String),
     /// "x,y" on commit, or the literal "cancel" if the user aborted.
     DragFinished(String),
+    /// The user clicked an empty part of the frozen screen, so it is gone.
+    Unfrozen,
     Error(String),
 }

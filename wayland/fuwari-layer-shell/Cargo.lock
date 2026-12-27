@@ -438,6 +438,7 @@ dependencies = [
  "grim-rs",
  "smithay-client-toolkit",
  "wayland-client",
+ "wayland-protocols 0.31.2",
  "wayland-protocols-wlr 0.2.0",
 ]
 
